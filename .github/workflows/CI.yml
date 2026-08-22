@@ -29,6 +29,8 @@ jobs:
   docs:
     name: Documentation
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
     strategy:
       matrix:
         julia-version: ['1']
@@ -43,4 +45,3 @@ jobs:
       - uses: julia-actions/julia-docdeploy@latest
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DOCUMENTER_KEY: ${{ secrets.DOCUMENTER_KEY }}
