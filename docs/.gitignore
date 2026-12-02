@@ -1,2 +1,6 @@
 build/
 site/
+
+# generated from docs/literate/ by docs/make.jl
+src/getting_started.md
+src/examples.md

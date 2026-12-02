@@ -56,7 +56,7 @@ Determine if `l` describes a valid location in the lattice.
 """
 function valid_loc(l, lattice::Lattice{D})::Bool where {D}
 
-    return all(i -> 0<=l[i]<lattice.L[i], 1:D) && length(l)==D
+    return length(l)==D && all(i -> 0<=l[i]<lattice.L[i], 1:D)
 end
 
 valid_loc(; l, lattice) = valid_loc(l, lattice)
@@ -110,7 +110,7 @@ Return the location of unit cell `u` as an instance of type `SVector{D,Int}`.
 """
 function unitcell_to_loc(u::Int, lattice::Lattice{D})::SVector{D,Int} where {D}
 
-    l = zeros(Int,lattice.D)
+    l = zeros(Int,D)
     unitcell_to_loc!(l,u,lattice)
     return SVector{D,Int}(l)
 end
