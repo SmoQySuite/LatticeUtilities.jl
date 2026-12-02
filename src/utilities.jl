@@ -481,30 +481,59 @@ end
 
 
 """
-    function translational_avg!(fg::AbstractArray{Complex{T}}, f::AbstractArray{Complex{T}}, g::AbstractArray{Complex{T}};
-                                restore::Bool=true) where {T<:AbstractFloat}
+    translational_avg!(
+        # ARGUMENTS
+        fg::AbstractArray{Complex{T}},
+        f::AbstractArray{Complex{T}},
+        g::AbstractArray{Complex{T}};
+        # KEYWORD ARGUMENTS
+        pfft!::Union{F, Nothing} = nothing,
+        pifft!::Union{F, Nothing} = nothing,
+        restore::Bool = true
+    ) where {T<:AbstractFloat, F<:AbstractFFTs.Plan}
+
 
 Let `f[i]` and `g[j]` be two distinct multi-dimensional arrays, where `i` and `j` represent
 an index into them and also correspond to the position of a unit cell in a periodic finite lattice
 This method then computes in-place the product `(f⋅g)[i-j]` that is averaged over translation symmetry.
 If `restore = true` then `f` and `g` are left unchanged, otherwise they will be left modified.
 """
-function translational_avg!(fg::AbstractArray{Complex{T}}, f::AbstractArray{Complex{T}}, g::AbstractArray{Complex{T}};
-                            restore::Bool=true) where {T<:AbstractFloat}
+function translational_avg!(
+    fg::AbstractArray{Complex{T}},
+    f::AbstractArray{Complex{T}},
+    g::AbstractArray{Complex{T}};
+    pfft!::Union{F, Nothing} = nothing,
+    pifft!::Union{F, Nothing} = nothing,
+    restore::Bool = true
+) where {T<:AbstractFloat, F<:AbstractFFTs.Plan}
 
-    fft!(f)
-    fft!(g)
+    lmul_fft!(pfft!, f)
+    lmul_fft!(pfft!, g)
     N  = length(f)
     g′ = fg
     circshift!(g′, g, size(fg,d)-1 for d in 1:ndims(fg))
     reverse!(g′)
     @. fg = f * g′ / N
-    ifft!(fg)
+    ldiv_fft!(pifft!, fg)
     if restore
-        ifft!(f)
-        ifft!(g)
+        ldiv_fft!(pifft!, f)
+        ldiv_fft!(pifft!, b)
     end
     return nothing
 end
 
-translational_avg!(; fg, f, g, restore) = translational_avg!(fg, f, g, restore)
+# all keyword arguments api
+translational_avg!(;
+    # KEYWORD ARGUMENTS
+    fg, f, g,
+    pfft! = nothing, pifft! = nothing, restore = true
+) = translational_avg!(
+    fg, f, g,
+    pfft! = pfft!, pifft! = pifft!, restore = restore
+)
+
+lmul_fft!(pfft!::Nothing, a) = fft!(a)
+lmul_fft!(pfft!::AbstractFFTs.Plan, a) = mul!(a, pfft!, a)
+
+ldiv_fft!(pifft!::Nothing, a) = ifft!(a)
+ldiv_fft!(pifft!::AbstractFFTs.Plan, a) = mul!(a, pifft!, a)
