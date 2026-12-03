@@ -140,6 +140,10 @@ end
 Given an initial site `s`, and a displacement in unit cells `Δl` and a terminating orbital
 species `o`, return the resulting site `s′` in the lattice. If the displacement is
 not allowed as a result of open boundary conditions, then  `s′=0` is returned.
+
+!!! warning
+    This function uses `lattice.lvec` as scratch space, so it is not safe to call concurrently
+    on the same `lattice` from multiple threads. Give each thread its own `Lattice` instead.
 """
 function site_to_site(s::Int, Δl, o::Int, unit_cell::UnitCell{D}, lattice::Lattice{D}) where {D}
 
@@ -168,16 +172,22 @@ site_to_site(; s₁, Δl, o₂, unit_cell, lattice) = site_to_site(s₁, Δl, o�
 
 Simplify displacement `Δl` so that it is as short as possible accounting
 for periodic boundary conditions where necessary.
+
+In each periodic direction `d` the displacement is mapped into the range `(-L[d]/2, L[d]/2]`.
+When `L[d]` is even, a displacement of half the lattice is therefore always returned as `+L[d]/2`.
+Displacements in open directions are left unchanged.
 """
 function simplify!(Δl::AbstractVector{Int}, lattice::Lattice{D}) where {D}
 
     (; L, periodic) = lattice
 
-    # simplify to shortest displacement accounting
-    # for periodic boundary conditions
-    @fastmath @inbounds for d in eachindex(Δl)
-        if periodic[d] && abs(Δl[d]) > (L[d]÷2)
-            Δl[d] -= sign(Δl[d]) * L[d]
+    # map each periodic direction into (-L/2, L/2]
+    @inbounds for d in eachindex(Δl)
+        if periodic[d]
+            Δl[d] = mod(Δl[d], L[d])
+            if 2*Δl[d] > L[d]
+                Δl[d] -= L[d]
+            end
         end
     end
 
@@ -201,19 +211,19 @@ function simplify(bond::Bond{D}, lattice::Lattice{D}) where {D}
     return Bond(bond.orbitals, Δl)
 end
 
-simplify(; bond, lattice) = simplify!(bond, lattice)
+simplify(; bond, lattice) = simplify(bond, lattice)
 
 
 """
     function sites_to_displacement!(Δl::AbstractVector{Int}, s::Int, s′::Int, unit_cell::UnitCell{D}, lattice::Lattice{D}) where {D}
 
 When getting displaced from site `s` to `s′`, calculate the corresponding displacement in unit cells `Δl`.
+
+!!! warning
+    This function uses `lattice.lvec` as scratch space, so it is not safe to call concurrently
+    on the same `lattice` from multiple threads. Give each thread its own `Lattice` instead.
 """
 function sites_to_displacement!(Δl::AbstractVector{Int}, s::Int, s′::Int, unit_cell::UnitCell{D}, lattice::Lattice{D}) where {D}
-
-    # get initial and final orbital
-    o = site_to_orbital(s, unit_cell)
-    o = site_to_orbital(s′, unit_cell)
 
     # calculate displacement in unit cells
     l = lattice.lvec
@@ -438,13 +448,7 @@ Construct the neighbor table corresponding `bonds`, a tuple/vector of [`Bond`](@
 """
 function build_neighbor_table(bonds, unit_cell::UnitCell{D}, lattice::Lattice{D}) where {D}
 
-    neighbor_tables = Matrix{Int}[]
-    for i in eachindex(bonds)
-        neighbor_table = build_neighbor_table(bonds[i], unit_cell, lattice)
-        push!(neighbor_tables, neighbor_table)
-    end
-
-    return hcat(neighbor_tables...)
+    return reduce(hcat, (build_neighbor_table(bond, unit_cell, lattice) for bond in bonds); init = zeros(Int, 2, 0))
 end
 
 
@@ -458,14 +462,12 @@ then a new map must be constructed.
 function map_neighbor_table(neighbor_table::Matrix{Int})
 
     @assert size(neighbor_table,1) == 2
-    Nsites = maximum(neighbor_table)
-    Nbonds = size(neighbor_table,2)
-    nt_map = Dict( i => (bonds=Int[], neighbors=Int[]) for i in 1:Nsites)
-    for b in 1:Nbonds
+    nt_map = Dict{Int, @NamedTuple{bonds::Vector{Int}, neighbors::Vector{Int}}}()
+    for b in axes(neighbor_table,2)
         i           = neighbor_table[1,b]
         j           = neighbor_table[2,b]
-        info_i      = nt_map[i]
-        info_j      = nt_map[j]
+        info_i      = get!(() -> (bonds=Int[], neighbors=Int[]), nt_map, i)
+        info_j      = get!(() -> (bonds=Int[], neighbors=Int[]), nt_map, j)
         bonds_i     = info_i.bonds
         neighbors_i = info_i.neighbors
         bonds_j     = info_j.bonds
@@ -481,30 +483,59 @@ end
 
 
 """
-    function translational_avg!(fg::AbstractArray{Complex{T}}, f::AbstractArray{Complex{T}}, g::AbstractArray{Complex{T}};
-                                restore::Bool=true) where {T<:AbstractFloat}
+    translational_avg!(
+        # ARGUMENTS
+        fg::AbstractArray{Complex{T}},
+        f::AbstractArray{Complex{T}},
+        g::AbstractArray{Complex{T}};
+        # KEYWORD ARGUMENTS
+        pfft!::Union{AbstractFFTs.Plan, Nothing} = nothing,
+        pifft!::Union{AbstractFFTs.Plan, Nothing} = nothing,
+        restore::Bool = true
+    ) where {T<:AbstractFloat}
+
 
 Let `f[i]` and `g[j]` be two distinct multi-dimensional arrays, where `i` and `j` represent
 an index into them and also correspond to the position of a unit cell in a periodic finite lattice
 This method then computes in-place the product `(f⋅g)[i-j]` that is averaged over translation symmetry.
 If `restore = true` then `f` and `g` are left unchanged, otherwise they will be left modified.
 """
-function translational_avg!(fg::AbstractArray{Complex{T}}, f::AbstractArray{Complex{T}}, g::AbstractArray{Complex{T}};
-                            restore::Bool=true) where {T<:AbstractFloat}
+function translational_avg!(
+    fg::AbstractArray{Complex{T}},
+    f::AbstractArray{Complex{T}},
+    g::AbstractArray{Complex{T}};
+    pfft!::Union{AbstractFFTs.Plan, Nothing} = nothing,
+    pifft!::Union{AbstractFFTs.Plan, Nothing} = nothing,
+    restore::Bool = true
+) where {T<:AbstractFloat}
 
-    fft!(f)
-    fft!(g)
+    lmul_fft!(pfft!, f)
+    lmul_fft!(pfft!, g)
     N  = length(f)
     g′ = fg
-    circshift!(g′, g, size(fg,d)-1 for d in 1:ndims(fg))
+    circshift!(g′, g, Tuple(size(fg,d)-1 for d in 1:ndims(fg)))
     reverse!(g′)
     @. fg = f * g′ / N
-    ifft!(fg)
+    ldiv_fft!(pifft!, fg)
     if restore
-        ifft!(f)
-        ifft!(g)
+        ldiv_fft!(pifft!, f)
+        ldiv_fft!(pifft!, g)
     end
     return nothing
 end
 
-translational_avg!(; fg, f, g, restore) = translational_avg!(fg, f, g, restore)
+# all keyword arguments api
+translational_avg!(;
+    # KEYWORD ARGUMENTS
+    fg, f, g,
+    pfft! = nothing, pifft! = nothing, restore = true
+) = translational_avg!(
+    fg, f, g,
+    pfft! = pfft!, pifft! = pifft!, restore = restore
+)
+
+lmul_fft!(pfft!::Nothing, a) = fft!(a)
+lmul_fft!(pfft!::AbstractFFTs.Plan, a) = mul!(a, pfft!, a)
+
+ldiv_fft!(pifft!::Nothing, a) = ifft!(a)
+ldiv_fft!(pifft!::AbstractFFTs.Plan, a) = mul!(a, pifft!, a)

@@ -85,7 +85,7 @@ function Base.show(io::IO, ::MIME"text/plain", uc::UnitCell{D,T}) where {D,T}
     @printf io "\n"
     @printf io "[UnitCell.basis_vecs]\n"
     for d in eachindex(basis_vecs)
-        @printf io "\nb_%d = %s" d string(basis_vecs[d])
+        @printf io "\nr_%d = %s" d string(basis_vecs[d])
     end
     return nothing
 end
